@@ -127,15 +127,15 @@ impl Controller {
         // println!("{global_ang} {} {} {local_ang}", global_ang - _state.pose.yaw_rad, (global_ang - (_state.pose.yaw_rad + PI) % (2.0 * PI)) % (2.0 * PI));
         // println!("{}", local_ang);
 
-        DriveCommand {
-            speed_mps: self.vehicle.max_speed_mps,
-            steering_rad: 0.0,
-        }
-
         // DriveCommand {
         //     speed_mps: self.vehicle.max_speed_mps,
-        //     // speed_mps: 1.0,
-        //     steering_rad: local_ang.clamp(-self.vehicle.max_steering_rad, self.vehicle.max_steering_rad),
+        //     steering_rad: 0.0,
         // }
+
+        DriveCommand {
+            speed_mps: self.vehicle.max_speed_mps,
+            // speed_mps: 0.5,
+            steering_rad: local_ang.clamp(-self.vehicle.max_steering_rad, self.vehicle.max_steering_rad),
+        }
     }
 }

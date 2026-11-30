@@ -31,7 +31,9 @@ impl PartialOrd for Step {
 impl Eq for Step {}
 
 #[derive(Default)]
-pub struct Planner {}
+pub struct Planner {
+    last_successful: Option<Path>
+}
 
 fn octile_dist(c1: usize, r1: usize, c2: usize, r2: usize) -> usize {
     let dx = c1.abs_diff(c2);
@@ -74,6 +76,11 @@ struct Vertex {
 }
 
 impl Planner {
+
+    pub fn new() -> Self {
+        Self { last_successful: None }
+    }
+
     fn d(&self, c1: usize, r1: usize, c2: usize, r2: usize) -> usize {
         octile_dist(c1, r1, c2, r2)
     }
@@ -355,11 +362,11 @@ impl Planner {
             * ((1.0 + 1.0 / dim) as f64).powf(1.0 / dim)
             * (area / std::f64::consts::PI).powf(1.0 / dim);
 
-        let rrt_iters = 20;
+        let rrt_iters = 10;
         for _ in 0..rrt_iters {
             let n = costs.len().max(2) as f64;
 
-            let steer_radius = 30.0 * _map.resolution_m;
+            let steer_radius = 50.0 * _map.resolution_m;
             let near_radius = (gamma * (n.ln() / n).powf(1.0 / dim)).min(steer_radius);
 
             // println!("{steer_radius}, {near_radius}");
@@ -372,7 +379,7 @@ impl Planner {
             }
             let Some(x_nearest) = self.nearest(_map, &x_rand, &costs) else {
                 // println!("5");
-                return None;
+                return self.last_successful.clone();
             };
             let x_new = self
                 .steer(_map, x_nearest, x_rand, steer_radius)
@@ -454,15 +461,11 @@ impl Planner {
                 .expect("mn_x should be in range");
 
             if p_mn_x.distance(_goal) <= _goal_tolerance_m {
-                Some(self.construct_path(_map, &parent, mn_x))
-            } else {
-                None
-                // parent.insert(g_vert, mn_x);
-                // Some(self.construct_path(_map, &parent, g_vert))
+                self.last_successful = Some(self.construct_path(_map, &parent, mn_x));
             }
-        } else {
-            None
         }
+
+        self.last_successful.clone()
 
         // let Some(mn_x) = mn_x else {
         //     // println!("7");
