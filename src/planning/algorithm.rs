@@ -75,6 +75,8 @@ struct Vertex {
     r: usize,
 }
 
+static NO_PATH: usize = usize::MAX;
+
 impl Planner {
 
     pub fn new() -> Self {
@@ -125,7 +127,7 @@ impl Planner {
         &self,
         _map: &Grid,
         vertex: &Vertex,
-        costs: &HashMap<Vertex, usize>,
+        costs: &Vec<usize>,
     ) -> Option<Vertex> {
         let mut pq: BinaryHeap<Step> = BinaryHeap::new();
         let mut vis: HashSet<Vertex> = HashSet::new();
@@ -144,7 +146,7 @@ impl Planner {
             if vis.contains(&vert) {
                 continue;
             }
-            if costs.contains_key(&vert) {
+            if costs[self.get_rep_index(_map, vert)] != NO_PATH {
                 return Some(vert);
             }
             vis.insert(vert);
@@ -164,12 +166,12 @@ impl Planner {
     fn nearest_vertex_search(
         &self,
         vertex: &Vertex,
-        costs: &HashMap<Vertex, usize>,
+        tree_nodes: &HashSet<Vertex>,
     ) -> Option<Vertex> {
         let mut mn_dist = usize::MAX;
         let mut mn_vert = None;
 
-        for vert in costs.keys() {
+        for vert in tree_nodes {
             let d = self.d_vertex(*vertex, *vert);
 
             if d < mn_dist {
@@ -185,14 +187,16 @@ impl Planner {
         &self,
         _map: &Grid,
         vertex: &Vertex,
-        costs: &HashMap<Vertex, usize>,
+        costs: &Vec<usize>,
+        tree_nodes: &HashSet<Vertex>,
     ) -> Option<Vertex> {
-        let djkstras_cells = _map.width * _map.height / costs.len();
+        // println!("NEAREST");
+        let djkstras_cells = _map.width * _map.height / tree_nodes.len();
         let vertex_search_cells = costs.len();
         if djkstras_cells < vertex_search_cells {
             self.nearest_dijkstras(_map, vertex, costs)
         } else {
-            self.nearest_vertex_search(vertex, costs)
+            self.nearest_vertex_search(vertex, tree_nodes)
         }
     }
 
@@ -230,7 +234,7 @@ impl Planner {
         &self,
         _map: &Grid,
         origin: Vertex,
-        costs: &HashMap<Vertex, usize>,
+        costs: &Vec<usize>,
         radius: f64,
     ) -> Option<Vec<Vertex>> {
         let mut res = vec![];
@@ -259,7 +263,7 @@ impl Planner {
 
             vis.insert(x);
 
-            if costs.contains_key(&x) {
+            if costs[self.get_rep_index(_map, x)] != NO_PATH {
                 res.push(x);
             }
 
@@ -275,7 +279,7 @@ impl Planner {
         &self,
         _map: &Grid,
         origin: Vertex,
-        costs: &HashMap<Vertex, usize>,
+        tree_nodes: &HashSet<Vertex>,
         radius: f64,
     ) -> Option<Vec<Vertex>> {
         let mut out = vec![];
@@ -284,7 +288,7 @@ impl Planner {
             return None;
         };
 
-        for v in costs.keys() {
+        for v in tree_nodes {
             let Some(pd_v) = _map.center(v.c, v.r) else {
                 return None;
             };
@@ -302,16 +306,27 @@ impl Planner {
         &self,
         _map: &Grid,
         origin: Vertex,
-        costs: &HashMap<Vertex, usize>,
+        costs: &Vec<usize>,
+        tree_nodes: &HashSet<Vertex>,
         radius: f64,
     ) -> Option<Vec<Vertex>> {
-        let bfs_search_cells = (PI * radius * radius) as usize;
+        // println!("NEAR");
+        let r_cells = radius / _map.resolution_m;
+        let bfs_search_cells = (PI * r_cells * r_cells) as usize;
         let vertex_search_cells = costs.len();
         if bfs_search_cells < vertex_search_cells {
             self.near_bfs(_map, origin, costs, radius)
         } else {
-            self.near_vertex_search(_map, origin, costs, radius)
+            self.near_vertex_search(_map, origin, tree_nodes, radius)
         }
+    }
+
+    fn get_rep_index(
+        &self,
+        _map: &Grid,
+        v: Vertex
+    ) -> usize {
+        v.r * _map.width + v.c
     }
 
     /// A route from the car to `goal`, or `None` if there is no way through.
@@ -329,8 +344,9 @@ impl Planner {
         _clearance_m: f64,
         _goal_tolerance_m: f64,
     ) -> Option<Path> {
-        let mut costs: HashMap<Vertex, usize> = HashMap::new();
+        let mut costs: Vec<usize> = vec![NO_PATH; _map.width * _map.height];
         let mut parent: HashMap<Vertex, Vertex> = HashMap::new();
+        let mut tree_nodes: HashSet<Vertex> = HashSet::new();
 
         let Some((gc, gr)) = _map.cell(_goal) else {
             // println!("6");
@@ -352,7 +368,8 @@ impl Planner {
             }
         };
 
-        costs.insert(start, 0);
+        costs[self.get_rep_index(_map, start)] = 0;
+        tree_nodes.insert(start);
 
         let dim = 2.0;
         let area =
@@ -362,11 +379,11 @@ impl Planner {
             * ((1.0 + 1.0 / dim) as f64).powf(1.0 / dim)
             * (area / std::f64::consts::PI).powf(1.0 / dim);
 
-        let rrt_iters = 10;
+        let rrt_iters = 40;
         for _ in 0..rrt_iters {
-            let n = costs.len().max(2) as f64;
+            let n = tree_nodes.len().max(2) as f64;
 
-            let steer_radius = 50.0 * _map.resolution_m;
+            let steer_radius = 40.0 * _map.resolution_m;
             let near_radius = (gamma * (n.ln() / n).powf(1.0 / dim)).min(steer_radius);
 
             // println!("{steer_radius}, {near_radius}");
@@ -377,7 +394,7 @@ impl Planner {
             } else {
                 x_rand = self.sample_free(_map, _clearance_m);
             }
-            let Some(x_nearest) = self.nearest(_map, &x_rand, &costs) else {
+            let Some(x_nearest) = self.nearest(_map, &x_rand, &costs, &tree_nodes) else {
                 // println!("5");
                 return self.last_successful.clone();
             };
@@ -392,9 +409,9 @@ impl Planner {
                 .center(x_nearest.c, x_nearest.r)
                 .expect("x_nearest should be in range");
 
-            if !costs.contains_key(&x_new) && _map.segment_clear(px_nearest, px_new, _clearance_m) {
+            if costs[self.get_rep_index(_map, x_new)] == NO_PATH && ((x_nearest.c == x_new.c && x_nearest.r == x_new.r) || _map.segment_clear(px_nearest, px_new, _clearance_m)) {
                 let mut nearby = self
-                    .near(_map, x_new, &costs, near_radius)
+                    .near(_map, x_new, &costs, &tree_nodes, near_radius)
                     .expect("x_new should've been in range");
 
                 nearby.push(x_nearest);
@@ -403,56 +420,56 @@ impl Planner {
                 let mut mn_c = usize::MAX;
 
                 for x_near in &nearby {
-                    let att_c = self.d_vertex(*x_near, x_new)
-                        + costs.get(x_near).expect("x_near really should be in range");
                     let px_near = _map
                         .center(x_near.c, x_near.r)
                         .expect("x_near should really be in range");
-                    if _map.segment_clear(px_near, px_new, _clearance_m) && att_c < mn_c {
-                        mn_c = att_c;
-                        mn_x = Some(x_near);
+                    if (x_near.c == x_new.c && x_near.r == x_new.r) || _map.segment_clear(px_near, px_new, _clearance_m) {
+                        let att_c = self.d_vertex(*x_near, x_new) + costs[self.get_rep_index(_map, *x_near)];
+                        if att_c < mn_c {
+                            mn_c = att_c;
+                            mn_x = Some(x_near);
+                        }
                     }
                 }
 
                 let mn_x = mn_x.expect("mn_x really should have been set the first time around");
 
                 parent.insert(x_new, *mn_x);
+                tree_nodes.insert(x_new);
                 // if x_new == *mn_x {
                 //     println!("{} {}", costs.contains_key(&x_new), costs.contains_key(mn_x));
                 // }
 
-                costs.insert(x_new, mn_c);
+                costs[self.get_rep_index(_map, x_new)] = mn_c;
 
                 for x_near in &nearby {
-                    let att_c = self.d_vertex(x_new, *x_near)
-                        + costs.get(&x_new).expect("x_new should really have a cost");
                     let px_near = _map
                         .center(x_near.c, x_near.r)
                         .expect("x_near should really be in range");
 
-                    if x_near != mn_x
-                        && _map.segment_clear(px_new, px_near, _clearance_m)
-                        && att_c < *costs.get(x_near).expect("x_near should really have a cost")
-                    {
-                        parent.insert(*x_near, x_new);
-                        costs.insert(*x_near, att_c);
+                    if x_near != mn_x && _map.segment_clear(px_new, px_near, _clearance_m) {
+                        let att_c = self.d_vertex(x_new, *x_near) + costs[self.get_rep_index(_map, x_new)];
+                        if att_c < costs[self.get_rep_index(_map, *x_near)] {
+                            parent.insert(*x_near, x_new);
+                            costs[self.get_rep_index(_map, *x_near)] = att_c;
+                        }
                     }
                 }
             }
         }
 
-        let mut mn_x: Option<Vertex> = self.nearest(_map, &g_vert, &costs);
+        let mut mn_x: Option<Vertex> = self.nearest(_map, &g_vert, &costs, &tree_nodes);
         let mut mn_d = f64::MAX;
 
         // println!("HI1");
-        // for g_near in self.near(_map, g_vert, &costs, _goal_tolerance_m).expect("goal not in range should've already been eliminated") {
-        //     let pg_near = _map.center(g_near.c, g_near.r).expect("g_near really should be in range");
-        //     let d = pg_near.distance(_goal);
-        //     if d < mn_d {
-        //         mn_d = d;
-        //         mn_x = Some(g_near);
-        //     }
-        // }
+        for g_near in self.near(_map, g_vert, &costs, &tree_nodes, _goal_tolerance_m).expect("goal not in range should've already been eliminated") {
+            let pg_near = _map.center(g_near.c, g_near.r).expect("g_near really should be in range");
+            let d = pg_near.distance(_goal);
+            if d < mn_d {
+                mn_d = d;
+                mn_x = Some(g_near);
+            }
+        }
         // println!("HI2");
 
         if let Some(mn_x) = mn_x {
@@ -465,15 +482,15 @@ impl Planner {
             }
         }
 
-        self.last_successful.clone()
+        // self.last_successful.clone()
 
-        // let Some(mn_x) = mn_x else {
-        //     // println!("7");
-        //     return None;
-        // };
+        let Some(mn_x) = mn_x else {
+            // println!("7");
+            return None;
+        };
 
         // println!("HI3");
         // println!("({gc}, {gr})");
-        // Some(self.construct_path(_map, &parent, mn_x))
+        Some(self.construct_path(_map, &parent, mn_x))
     }
 }
