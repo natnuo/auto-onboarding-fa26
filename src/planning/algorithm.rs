@@ -10,7 +10,8 @@ use crate::shared::{
     types::{Path, Point2, VehicleState},
 };
 
-const PLAN_BUDGET_MS: u64 = 10;
+const PLAN_LOOP_BUDGET_MS: u64 = 15;
+const PLAN_BUDGET_MS: u64 = 20;
 
 #[derive(Copy, Clone, PartialEq)]
 struct Step {
@@ -36,7 +37,10 @@ impl Eq for Step {}
 #[derive(Default)]
 pub struct Planner {
     last_successful: Option<Path>,
-    last_dist: f64
+    last_dist: f64,
+    costs: Vec<usize>,
+    parent: HashMap<Vertex, Vertex>,
+    tree_nodes: HashSet<Vertex>,
 }
 
 fn octile_dist(c1: usize, r1: usize, c2: usize, r2: usize) -> usize {
@@ -86,7 +90,10 @@ impl Planner {
     pub fn new() -> Self {
         Self {
             last_successful: None,
-            last_dist: f64::MAX
+            last_dist: f64::MAX,
+            costs: vec![],
+            parent: HashMap::new(),
+            tree_nodes: HashSet::new(),
         }
     }
 
@@ -377,6 +384,33 @@ impl Planner {
         map.segment_clear(pa, pb, clearance_m)
     }
 
+    fn insert_tree_node(
+        &mut self,
+        _map: &Grid,
+        nearby: &Vec<Vertex>,
+        new_node: Vertex,  // x_new
+        p_new_node: Point2,
+        new_parent: &Vertex,  // mn_x
+        _clearance_m: f64
+    ) {
+        for x_near in nearby {
+            if *new_parent == *x_near { continue; }
+            let att_c = self.d_vertex(new_node, *x_near)
+                + self.costs[self.get_rep_index(_map, new_node)];
+            let x_near_ix = self.get_rep_index(_map, *x_near);
+            if att_c >= self.costs[x_near_ix] {
+                continue;
+            }
+            let px_near = _map
+                .center(x_near.c, x_near.r)
+                .expect("x_near should really be in range");
+            if self.edge_clear(_map, new_node, *x_near, p_new_node, px_near, _clearance_m) {
+                self.parent.insert(*x_near, new_node);
+                self.costs[x_near_ix] = att_c;
+            }
+        }
+    }
+
     /// A route from the car to `goal`, or `None` if there is no way through.
     /// `clearance_m` is the circle from `VehicleSpec::clearance_m`.
     /// `goal_tolerance_m` is how close the last point has to be to the goal.
@@ -392,17 +426,8 @@ impl Planner {
         _clearance_m: f64,
         _goal_tolerance_m: f64,
     ) -> Option<Path> {
-        let deadline = Instant::now() + Duration::from_millis(PLAN_BUDGET_MS);
-
-        let mut costs: Vec<usize> = vec![NO_PATH; _map.width * _map.height];
-        let mut parent: HashMap<Vertex, Vertex> = HashMap::new();
-        let mut tree_nodes: HashSet<Vertex> = HashSet::new();
-
-        let Some((gc, gr)) = _map.cell(_goal) else {
-            // println!("6");
-            return None;
-        };
-        let g_vert = Vertex { c: gc, r: gr };
+        let deadline_loop = Instant::now() + Duration::from_millis(PLAN_LOOP_BUDGET_MS);
+        let deadline_full = Instant::now() + Duration::from_millis(PLAN_BUDGET_MS);
 
         let start;
         match _map.cell(_state.pose.position) {
@@ -413,13 +438,54 @@ impl Planner {
                 };
             }
             None => {
-                println!("4");
+                // println!("4");
                 return None;
             }
         };
 
-        costs[self.get_rep_index(_map, start)] = 0;
-        tree_nodes.insert(start);
+        let start_ix = self.get_rep_index(_map, start);
+
+        let steer_radius = 20.0 * _map.resolution_m;
+
+        let mut remade_costs = false;
+        if self.costs.len() != _map.width * _map.height {
+            self.costs = vec![NO_PATH; _map.width * _map.height];
+            self.parent = HashMap::new();
+            self.tree_nodes = HashSet::new();
+            remade_costs = true;
+        }
+        
+        self.costs[start_ix] = 0;
+        self.tree_nodes.insert(start);
+
+        if !remade_costs {
+            if let Some(last_start) = self.last_successful.clone().map(|v| v[0]) {
+                if let Some(last_start) = _map.cell(last_start) {
+                    let last_start = Vertex { c: last_start.0, r: last_start.1 };
+                    if last_start != start {
+                        let dist_to_last_start = self.d_vertex(start, last_start);
+                        for ix in 0..self.costs.len() {
+                            if self.costs[ix] != NO_PATH {
+                                self.costs[ix] += dist_to_last_start;
+                            }
+                        }
+                        self.parent.insert(last_start, start);
+                        self.parent.remove(&start);
+                        if let Some(near_start) = self.near(_map, start, &self.costs, &self.tree_nodes, steer_radius) {
+                            self.insert_tree_node(_map, &near_start, start, _state.pose.position, &last_start, _clearance_m);
+                        } else {
+                            println!("BAD BAD BAD BAD BAD BAD BAD");
+                        }
+                    }
+                }
+            }
+        }
+
+        let Some((gc, gr)) = _map.cell(_goal) else {
+            // println!("6");
+            return None;
+        };
+        let g_vert = Vertex { c: gc, r: gr };
 
         let dim = 2.0;
         let area =
@@ -429,10 +495,9 @@ impl Planner {
             * ((1.0 + 1.0 / dim) as f64).powf(1.0 / dim)
             * (area / std::f64::consts::PI).powf(1.0 / dim);
 
-        while Instant::now() < deadline {
-            let n = tree_nodes.len().max(2) as f64;
+        while Instant::now() < deadline_loop {
+            let n = self.tree_nodes.len().max(2) as f64;
 
-            let steer_radius = 20.0 * _map.resolution_m;
             let near_radius = (gamma * (n.ln() / n).powf(1.0 / dim)).min(steer_radius);
 
             // println!("{steer_radius}, {near_radius}");
@@ -443,7 +508,7 @@ impl Planner {
             } else {
                 x_rand = self.sample_free(_map, _clearance_m, g_vert);
             }
-            let Some(x_nearest) = self.nearest(_map, &x_rand, &costs, &tree_nodes) else {
+            let Some(x_nearest) = self.nearest(_map, &x_rand, &self.costs, &self.tree_nodes) else {
                 // println!("5");
                 return self.last_successful.clone();
             };
@@ -458,11 +523,11 @@ impl Planner {
                 .center(x_nearest.c, x_nearest.r)
                 .expect("x_nearest should be in range");
 
-            if costs[self.get_rep_index(_map, x_new)] == NO_PATH
+            if self.costs[self.get_rep_index(_map, x_new)] == NO_PATH
                 && self.edge_clear(_map, x_nearest, x_new, px_nearest, px_new, _clearance_m)
             {
                 let mut nearby = self
-                    .near(_map, x_new, &costs, &tree_nodes, near_radius)
+                    .near(_map, x_new, &self.costs, &self.tree_nodes, near_radius)
                     .expect("x_new should've been in range");
 
                 if !nearby.iter().any(|v| Self::same_cell(*v, x_nearest)) {
@@ -474,7 +539,7 @@ impl Planner {
 
                 for x_near in &nearby {
                     let att_c =
-                        self.d_vertex(*x_near, x_new) + costs[self.get_rep_index(_map, *x_near)];
+                        self.d_vertex(*x_near, x_new) + self.costs[self.get_rep_index(_map, *x_near)];
                     if att_c >= mn_c {
                         continue;
                     }
@@ -491,85 +556,92 @@ impl Planner {
                     continue;
                 };
 
-                parent.insert(x_new, *mn_x);
-                tree_nodes.insert(x_new);
-                costs[self.get_rep_index(_map, x_new)] = mn_c;
+                self.parent.insert(x_new, *mn_x);
+                self.tree_nodes.insert(x_new);
+                let x_new_ix = self.get_rep_index(_map, x_new);
+                self.costs[x_new_ix] = mn_c;
 
-                if px_new.distance(_goal) <= _goal_tolerance_m {
-                    let (path, dist) = self.construct_path(_map, &parent, x_new);
-                    if dist < self.last_dist {
-                        self.last_dist = dist;
-                        self.last_successful = Some(path.clone());
-                        return Some(path);
-                    }
-                }
+                // if px_new.distance(_goal) <= _goal_tolerance_m {
+                //     let (path, dist) = self.construct_path(_map, &self.parent, x_new);
+                //     if dist < self.last_dist {
+                //         self.last_dist = dist;
+                //         self.last_successful = Some(path.clone());
+                //         return Some(path);
+                //     }
+                // }
 
-                for x_near in &nearby {
-                    if mn_x == x_near { continue; }
-                    let att_c = self.d_vertex(x_new, *x_near)
-                        + costs[self.get_rep_index(_map, x_new)];
-                    if att_c >= costs[self.get_rep_index(_map, *x_near)] {
-                        continue;
-                    }
-                    let px_near = _map
-                        .center(x_near.c, x_near.r)
-                        .expect("x_near should really be in range");
-                    if self.edge_clear(_map, x_new, *x_near, px_new, px_near, _clearance_m) {
-                        parent.insert(*x_near, x_new);
-                        costs[self.get_rep_index(_map, *x_near)] = att_c;
-                    }
-                }
+                self.insert_tree_node(
+                    _map,
+                    &nearby,
+                    x_new,
+                    px_new,
+                    mn_x,
+                    _clearance_m
+                )
             }
         }
 
-        self.last_successful.clone()
+        // self.last_successful.clone()
 
-        // if Instant::now() >= deadline {
-        //     return self.last_successful.clone();
-        // }
+        if Instant::now() >= deadline_full {
+            return self.last_successful.clone();
+        }
 
-        // let mut mn_x: Option<Vertex> = self.nearest(_map, &g_vert, &costs, &tree_nodes);
-        // let mut mn_d = f64::MAX;
+        let mut mn_x: Option<Vertex> = self.nearest(_map, &g_vert, &self.costs, &self.tree_nodes);
+        let mut mn_d = f64::MAX;
 
-        // for g_near in self
-        //     .near(
-        //         _map,
-        //         g_vert,
-        //         &costs,
-        //         &tree_nodes,
-        //         _goal_tolerance_m,
-        //     )
-        //     .expect("goal not in range should've already been eliminated")
-        // {
-        //     let pg_near = _map
-        //         .center(g_near.c, g_near.r)
-        //         .expect("g_near really should be in range");
-        //     let d = pg_near.distance(_goal);
-        //     if d < mn_d {
-        //         mn_d = d;
-        //         mn_x = Some(g_near);
-        //     }
-        // }
+        for g_near in self
+            .near(
+                _map,
+                g_vert,
+                &self.costs,
+                &self.tree_nodes,
+                _goal_tolerance_m,
+            )
+            .expect("goal not in range should've already been eliminated")
+        {
+            if Instant::now() >= deadline_full {
+                return self.last_successful.clone();
+            }
+            let pg_near = _map
+                .center(g_near.c, g_near.r)
+                .expect("g_near really should be in range");
+            let d = pg_near.distance(_goal);
+            if d < mn_d {
+                mn_d = d;
+                mn_x = Some(g_near);
+            }
+        }
 
-        // let Some(mn_x) = mn_x else {
-        //     return self.last_successful.clone();
-        // };
+        let Some(mn_x) = mn_x else {
+            // println!("01");
+            return self.last_successful.clone();
+        };
 
-        // let p_mn_x = _map
-        //     .center(mn_x.c, mn_x.r)
-        //     .expect("mn_x should be in range");
+        let p_mn_x = _map
+            .center(mn_x.c, mn_x.r)
+            .expect("mn_x should be in range");
 
-        // if p_mn_x.distance(_goal) > _goal_tolerance_m {
-        //     return self.last_successful.clone();
-        // }
+        if p_mn_x.distance(_goal) > _goal_tolerance_m {
+            // println!("02");
+            return self.last_successful.clone();
+        }
 
-        // let (path, dist) = self.construct_path(_map, &parent, mn_x);
-        // if dist < self.last_dist {
-        //     self.last_dist = dist;
-        //     self.last_successful = Some(path.clone());
-        //     Some(path)
-        // } else {
-        //     self.last_successful.clone()
-        // }
+        if Instant::now() >= deadline_full {
+            return self.last_successful.clone();
+        }
+        let (path, dist) = self.construct_path(_map, &self.parent, mn_x);
+        if Instant::now() >= deadline_full {
+            return self.last_successful.clone();
+        }
+        if dist < self.last_dist {
+            // println!("04");
+            self.last_dist = dist;
+            self.last_successful = Some(path.clone());
+            Some(path)
+        } else {
+            // println!("03");
+            self.last_successful.clone()
+        }
     }
 }

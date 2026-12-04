@@ -88,7 +88,7 @@ impl Controller {
     /// The node publishes them unchanged. `dt_s` is the time since the last call, in seconds.
     /// This starter always stops. See Controls in `docs/project.md`.
     pub fn command(&mut self, _state: &VehicleState, _path: &[Point2], _dt_s: f64) -> DriveCommand {
-        let L = 0.25;
+        let L = 0.5;
 
         if self.index >= _path.len() {
             println!("STOPPING {} {}", self.index, _path.len());
@@ -126,12 +126,12 @@ impl Controller {
 
         let Point2 { x, y } = _state.pose.inverse_transform(goal_pt);
         let l2 = x * x + y * y;
-        let steering_rad = if l2 >= 1e-6 {
-            let curvature = 2.0 * y / l2;
-            (self.vehicle.wheelbase_m * curvature).atan().clamp(-self.vehicle.max_steering_rad, self.vehicle.max_steering_rad)
-        } else {
-            0.0
-        };
+        let curvature = 2.0 * y / l2;
+        let steering_rad = ((self.vehicle.wheelbase_m * curvature).atan() + rand::random_range(-1e-6..1e-6)).clamp(-self.vehicle.max_steering_rad, self.vehicle.max_steering_rad);
+        println!("{}", steering_rad.to_degrees());
+        // if steering_rad.abs() < (1.0 as f64).to_radians() {
+        //     steering_rad = 0.0;
+        // }
 
         // println!("{global_ang} {} {} {local_ang}", global_ang - _state.pose.yaw_rad, (global_ang - (_state.pose.yaw_rad + PI) % (2.0 * PI)) % (2.0 * PI));
         // println!("{}", local_ang);
@@ -142,7 +142,7 @@ impl Controller {
         // }
 
         DriveCommand {
-            speed_mps: self.vehicle.max_speed_mps * (1.0 - (0.8 * steering_rad.abs()) / self.vehicle.max_steering_rad),
+            speed_mps: self.vehicle.max_speed_mps * (1.0 - (0.7 * steering_rad.abs().powi(3)) / (self.vehicle.max_steering_rad.powi(3))),
             // speed_mps: 0.5,
             steering_rad: steering_rad,
             // steering_rad: local_ang.clamp(-self.vehicle.max_steering_rad, self.vehicle.max_steering_rad),
