@@ -9,7 +9,7 @@ use zenoh::handlers::RingChannel;
 use crate::controls::Controller;
 // Connect to the context
 use crate::runtime::node::Context;
-use crate::shared::protocol::pb::{StateUpdate};
+use crate::shared::protocol::pb::{PathUpdate, StateUpdate};
 use crate::shared::transport;
 use crate::{
     shared::protocol::{self, pb},
@@ -68,8 +68,21 @@ pub fn run(mut ctx: Context) -> Result<()> {
             }
         }
         while let Some(update) = transport::receive::<pb::PathUpdate>(&paths, Duration::ZERO)? {
+            if let Some(Some(_path)) = path.map(|v| v.path) {
+                if let Some(new_path) = &update.path {
+                    if _path.points.len() != new_path.points.len() {
+                        controller.index = 0;
+                    } else {
+                        for i in 0.._path.points.len() {
+                            if _path.points[i] != new_path.points[i] {
+                                controller.index = 0;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
             path = Some(update);
-            controller.index = 0;
         }
 
         let dt_s = Instant::now().duration_since(last_instant).as_secs_f64();

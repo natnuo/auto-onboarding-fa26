@@ -74,8 +74,8 @@ impl Controller {
             Some(sol1.expect("sol1 should exist"))
         } else if sol2.is_some() && sol1.is_none() {
             Some(sol2.expect("sol2 should exist"))
-        } else if sol1.expect("sol1 should exist").distance(v_)
-            < sol2.expect("sol2 should exist").distance(v_)
+        } else if sol1.expect("sol1 should exist").distance(*v)
+            < sol2.expect("sol2 should exist").distance(*v)
         {
             Some(sol1.expect("sol1 should exist"))
         } else {
@@ -88,7 +88,7 @@ impl Controller {
     /// The node publishes them unchanged. `dt_s` is the time since the last call, in seconds.
     /// This starter always stops. See Controls in `docs/project.md`.
     pub fn command(&mut self, _state: &VehicleState, _path: &[Point2], _dt_s: f64) -> DriveCommand {
-        let L = 1.0;
+        let L = 0.25;
 
         if self.index >= _path.len() {
             println!("STOPPING {} {}", self.index, _path.len());
@@ -112,17 +112,26 @@ impl Controller {
                 target
             } else {
                 // println!("{}", self.index);
-                _path[self.index + 1]
+                _path[self.index]
             }
         };
 
         // println!("{} {}", goal_pt.x, goal_pt.y);
 
-        let global_ang =
-            (goal_pt.y - _state.pose.position.y).atan2(goal_pt.x - _state.pose.position.x);
-        let local_ang = (global_ang - (_state.pose.yaw_rad + PI) % (2.0 * PI) - PI + 7.0 * PI)
-            % (2.0 * PI)
-            - PI;
+        // let global_ang =
+        //     (goal_pt.y - _state.pose.position.y).atan2(goal_pt.x - _state.pose.position.x);
+        // let local_ang = (global_ang - (_state.pose.yaw_rad + PI) % (2.0 * PI) - PI + 7.0 * PI)
+        //     % (2.0 * PI)
+        //     - PI;
+
+        let Point2 { x, y } = _state.pose.inverse_transform(goal_pt);
+        let l2 = x * x + y * y;
+        let steering_rad = if l2 >= 1e-6 {
+            let curvature = 2.0 * y / l2;
+            (self.vehicle.wheelbase_m * curvature).atan().clamp(-self.vehicle.max_steering_rad, self.vehicle.max_steering_rad)
+        } else {
+            0.0
+        };
 
         // println!("{global_ang} {} {} {local_ang}", global_ang - _state.pose.yaw_rad, (global_ang - (_state.pose.yaw_rad + PI) % (2.0 * PI)) % (2.0 * PI));
         // println!("{}", local_ang);
@@ -133,9 +142,10 @@ impl Controller {
         // }
 
         DriveCommand {
-            speed_mps: self.vehicle.max_speed_mps,
+            speed_mps: self.vehicle.max_speed_mps * (1.0 - (0.8 * steering_rad.abs()) / self.vehicle.max_steering_rad),
             // speed_mps: 0.5,
-            steering_rad: local_ang.clamp(-self.vehicle.max_steering_rad, self.vehicle.max_steering_rad),
+            steering_rad: steering_rad,
+            // steering_rad: local_ang.clamp(-self.vehicle.max_steering_rad, self.vehicle.max_steering_rad),
         }
     }
 }

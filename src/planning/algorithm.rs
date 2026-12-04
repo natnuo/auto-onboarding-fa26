@@ -2,12 +2,15 @@ use std::{
     cmp::Ordering,
     collections::{BinaryHeap, HashMap, HashSet, VecDeque},
     f64::consts::PI,
+    time::{Duration, Instant},
 };
 
 use crate::shared::{
     grid::Grid,
     types::{Path, Point2, VehicleState},
 };
+
+const PLAN_BUDGET_MS: u64 = 10;
 
 #[derive(Copy, Clone, PartialEq)]
 struct Step {
@@ -32,7 +35,8 @@ impl Eq for Step {}
 
 #[derive(Default)]
 pub struct Planner {
-    last_successful: Option<Path>
+    last_successful: Option<Path>,
+    last_dist: f64
 }
 
 fn octile_dist(c1: usize, r1: usize, c2: usize, r2: usize) -> usize {
@@ -80,7 +84,10 @@ static NO_PATH: usize = usize::MAX;
 impl Planner {
 
     pub fn new() -> Self {
-        Self { last_successful: None }
+        Self {
+            last_successful: None,
+            last_dist: f64::MAX
+        }
     }
 
     fn d(&self, c1: usize, r1: usize, c2: usize, r2: usize) -> usize {
@@ -91,26 +98,32 @@ impl Planner {
         self.d(v1.c, v1.r, v2.c, v2.r)
     }
 
-    fn construct_path(&self, _map: &Grid, parent: &HashMap<Vertex, Vertex>, end: Vertex) -> Path {
+    fn construct_path(&self, _map: &Grid, parent: &HashMap<Vertex, Vertex>, end: Vertex) -> (Path, f64) {
         let mut path: Path = vec![];
 
         let mut curr = Some(end);
+        let mut dist = 0.0;
         // let mut i = 0;
         while curr.is_some() {
             let v = curr.expect("curr should not be None");
-            // println!("{} {}", v.c, v.r);
-            path.push(_map.inv_cell(v.c, v.r));
-            curr = parent.get(&v).copied();
+            let pv = _map.inv_cell(v.c, v.r);
+            path.push(pv);
+            let next = parent.get(&v).copied();
+            if let Some(_next) = next {
+                let p_next = _map.inv_cell(_next.c, _next.r);
+                dist += p_next.distance(pv);
+            }
+            curr = next;
         }
 
         path.reverse();
-        path
+        (path, dist)
     }
 
-    fn sample_free(&self, _map: &Grid, _clearance_m: f64) -> Vertex {
+    fn sample_free(&self, _map: &Grid, _clearance_m: f64, default_vert: Vertex) -> Vertex {
         // could be improved for saturated map case
-        let mut v;
-        loop {
+        let mut v = default_vert;
+        for _ in 0..100 {
             v = Vertex {
                 c: rand::random_range(0.._map.width),
                 r: rand::random_range(0.._map.height),
@@ -139,23 +152,23 @@ impl Planner {
         });
 
         while !pq.is_empty() {
-            let Step { c, r, d: _ } = pq.pop().expect("pq must have top element");
+            let Step { c, r, d } = pq.pop().expect("pq must have top element");
 
             let vert = Vertex { c, r };
 
             if vis.contains(&vert) {
                 continue;
             }
+            vis.insert(vert);
             if costs[self.get_rep_index(_map, vert)] != NO_PATH {
                 return Some(vert);
             }
-            vis.insert(vert);
 
             for (c_, r_) in adj(_map, c, r) {
                 pq.push(Step {
                     c: c_,
                     r: r_,
-                    d: self.d(c, r, c_, r_),
+                    d: d + self.d(c, r, c_, r_),
                 });
             }
         }
@@ -192,7 +205,7 @@ impl Planner {
     ) -> Option<Vertex> {
         // println!("NEAREST");
         let djkstras_cells = _map.width * _map.height / tree_nodes.len();
-        let vertex_search_cells = costs.len();
+        let vertex_search_cells = tree_nodes.len();
         if djkstras_cells < vertex_search_cells {
             self.nearest_dijkstras(_map, vertex, costs)
         } else {
@@ -253,6 +266,7 @@ impl Planner {
             if vis.contains(&x) {
                 continue;
             }
+            vis.insert(x);
 
             let p_x = _map
                 .center(x.c, x.r)
@@ -260,8 +274,6 @@ impl Planner {
             if p_origin.distance(p_x) > radius {
                 continue;
             }
-
-            vis.insert(x);
 
             if costs[self.get_rep_index(_map, x)] != NO_PATH {
                 res.push(x);
@@ -313,7 +325,7 @@ impl Planner {
         // println!("NEAR");
         let r_cells = radius / _map.resolution_m;
         let bfs_search_cells = (PI * r_cells * r_cells) as usize;
-        let vertex_search_cells = costs.len();
+        let vertex_search_cells = tree_nodes.len();
         if bfs_search_cells < vertex_search_cells {
             self.near_bfs(_map, origin, costs, radius)
         } else {
@@ -321,12 +333,48 @@ impl Planner {
         }
     }
 
-    fn get_rep_index(
-        &self,
-        _map: &Grid,
-        v: Vertex
-    ) -> usize {
+    fn get_rep_index(&self, _map: &Grid, v: Vertex) -> usize {
         v.r * _map.width + v.c
+    }
+
+    fn same_cell(a: Vertex, b: Vertex) -> bool {
+        a.c == b.c && a.r == b.r
+    }
+
+    fn grid_segment_blocked(&self, map: &Grid, a: Vertex, b: Vertex) -> bool {
+        if Self::same_cell(a, b) {
+            return map.blocked(a.c, a.r);
+        }
+        let dc = b.c as i32 - a.c as i32;
+        let dr = b.r as i32 - a.r as i32;
+        let steps = dc.unsigned_abs().max(dr.unsigned_abs()).max(1);
+        for i in 0..=steps {
+            let t = i as f64 / steps as f64;
+            let c = (a.c as f64 + t * dc as f64).round() as usize;
+            let r = (a.r as f64 + t * dr as f64).round() as usize;
+            if map.blocked(c, r) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn edge_clear(
+        &self,
+        map: &Grid,
+        a: Vertex,
+        b: Vertex,
+        pa: Point2,
+        pb: Point2,
+        clearance_m: f64,
+    ) -> bool {
+        if Self::same_cell(a, b) {
+            return true;
+        }
+        if self.grid_segment_blocked(map, a, b) {
+            return false;
+        }
+        map.segment_clear(pa, pb, clearance_m)
     }
 
     /// A route from the car to `goal`, or `None` if there is no way through.
@@ -344,6 +392,8 @@ impl Planner {
         _clearance_m: f64,
         _goal_tolerance_m: f64,
     ) -> Option<Path> {
+        let deadline = Instant::now() + Duration::from_millis(PLAN_BUDGET_MS);
+
         let mut costs: Vec<usize> = vec![NO_PATH; _map.width * _map.height];
         let mut parent: HashMap<Vertex, Vertex> = HashMap::new();
         let mut tree_nodes: HashSet<Vertex> = HashSet::new();
@@ -379,11 +429,10 @@ impl Planner {
             * ((1.0 + 1.0 / dim) as f64).powf(1.0 / dim)
             * (area / std::f64::consts::PI).powf(1.0 / dim);
 
-        let rrt_iters = 40;
-        for _ in 0..rrt_iters {
+        while Instant::now() < deadline {
             let n = tree_nodes.len().max(2) as f64;
 
-            let steer_radius = 40.0 * _map.resolution_m;
+            let steer_radius = 20.0 * _map.resolution_m;
             let near_radius = (gamma * (n.ln() / n).powf(1.0 / dim)).min(steer_radius);
 
             // println!("{steer_radius}, {near_radius}");
@@ -392,7 +441,7 @@ impl Planner {
             if rand::random_ratio(1, 7) {
                 x_rand = g_vert;
             } else {
-                x_rand = self.sample_free(_map, _clearance_m);
+                x_rand = self.sample_free(_map, _clearance_m, g_vert);
             }
             let Some(x_nearest) = self.nearest(_map, &x_rand, &costs, &tree_nodes) else {
                 // println!("5");
@@ -409,88 +458,118 @@ impl Planner {
                 .center(x_nearest.c, x_nearest.r)
                 .expect("x_nearest should be in range");
 
-            if costs[self.get_rep_index(_map, x_new)] == NO_PATH && ((x_nearest.c == x_new.c && x_nearest.r == x_new.r) || _map.segment_clear(px_nearest, px_new, _clearance_m)) {
+            if costs[self.get_rep_index(_map, x_new)] == NO_PATH
+                && self.edge_clear(_map, x_nearest, x_new, px_nearest, px_new, _clearance_m)
+            {
                 let mut nearby = self
                     .near(_map, x_new, &costs, &tree_nodes, near_radius)
                     .expect("x_new should've been in range");
 
-                nearby.push(x_nearest);
+                if !nearby.iter().any(|v| Self::same_cell(*v, x_nearest)) {
+                    nearby.push(x_nearest);
+                }
 
                 let mut mn_x = None;
                 let mut mn_c = usize::MAX;
 
                 for x_near in &nearby {
+                    let att_c =
+                        self.d_vertex(*x_near, x_new) + costs[self.get_rep_index(_map, *x_near)];
+                    if att_c >= mn_c {
+                        continue;
+                    }
                     let px_near = _map
                         .center(x_near.c, x_near.r)
                         .expect("x_near should really be in range");
-                    if (x_near.c == x_new.c && x_near.r == x_new.r) || _map.segment_clear(px_near, px_new, _clearance_m) {
-                        let att_c = self.d_vertex(*x_near, x_new) + costs[self.get_rep_index(_map, *x_near)];
-                        if att_c < mn_c {
-                            mn_c = att_c;
-                            mn_x = Some(x_near);
-                        }
+                    if self.edge_clear(_map, *x_near, x_new, px_near, px_new, _clearance_m) {
+                        mn_c = att_c;
+                        mn_x = Some(x_near);
                     }
                 }
 
-                let mn_x = mn_x.expect("mn_x really should have been set the first time around");
+                let Some(mn_x) = mn_x else {
+                    continue;
+                };
 
                 parent.insert(x_new, *mn_x);
                 tree_nodes.insert(x_new);
-                // if x_new == *mn_x {
-                //     println!("{} {}", costs.contains_key(&x_new), costs.contains_key(mn_x));
-                // }
-
                 costs[self.get_rep_index(_map, x_new)] = mn_c;
 
+                if px_new.distance(_goal) <= _goal_tolerance_m {
+                    let (path, dist) = self.construct_path(_map, &parent, x_new);
+                    if dist < self.last_dist {
+                        self.last_dist = dist;
+                        self.last_successful = Some(path.clone());
+                        return Some(path);
+                    }
+                }
+
                 for x_near in &nearby {
+                    if mn_x == x_near { continue; }
+                    let att_c = self.d_vertex(x_new, *x_near)
+                        + costs[self.get_rep_index(_map, x_new)];
+                    if att_c >= costs[self.get_rep_index(_map, *x_near)] {
+                        continue;
+                    }
                     let px_near = _map
                         .center(x_near.c, x_near.r)
                         .expect("x_near should really be in range");
-
-                    if x_near != mn_x && _map.segment_clear(px_new, px_near, _clearance_m) {
-                        let att_c = self.d_vertex(x_new, *x_near) + costs[self.get_rep_index(_map, x_new)];
-                        if att_c < costs[self.get_rep_index(_map, *x_near)] {
-                            parent.insert(*x_near, x_new);
-                            costs[self.get_rep_index(_map, *x_near)] = att_c;
-                        }
+                    if self.edge_clear(_map, x_new, *x_near, px_new, px_near, _clearance_m) {
+                        parent.insert(*x_near, x_new);
+                        costs[self.get_rep_index(_map, *x_near)] = att_c;
                     }
                 }
             }
         }
 
-        let mut mn_x: Option<Vertex> = self.nearest(_map, &g_vert, &costs, &tree_nodes);
-        let mut mn_d = f64::MAX;
+        self.last_successful.clone()
 
-        // println!("HI1");
-        for g_near in self.near(_map, g_vert, &costs, &tree_nodes, _goal_tolerance_m).expect("goal not in range should've already been eliminated") {
-            let pg_near = _map.center(g_near.c, g_near.r).expect("g_near really should be in range");
-            let d = pg_near.distance(_goal);
-            if d < mn_d {
-                mn_d = d;
-                mn_x = Some(g_near);
-            }
-        }
-        // println!("HI2");
+        // if Instant::now() >= deadline {
+        //     return self.last_successful.clone();
+        // }
 
-        if let Some(mn_x) = mn_x {
-            let p_mn_x = _map
-                .center(mn_x.c, mn_x.r)
-                .expect("mn_x should be in range");
+        // let mut mn_x: Option<Vertex> = self.nearest(_map, &g_vert, &costs, &tree_nodes);
+        // let mut mn_d = f64::MAX;
 
-            if p_mn_x.distance(_goal) <= _goal_tolerance_m {
-                self.last_successful = Some(self.construct_path(_map, &parent, mn_x));
-            }
-        }
+        // for g_near in self
+        //     .near(
+        //         _map,
+        //         g_vert,
+        //         &costs,
+        //         &tree_nodes,
+        //         _goal_tolerance_m,
+        //     )
+        //     .expect("goal not in range should've already been eliminated")
+        // {
+        //     let pg_near = _map
+        //         .center(g_near.c, g_near.r)
+        //         .expect("g_near really should be in range");
+        //     let d = pg_near.distance(_goal);
+        //     if d < mn_d {
+        //         mn_d = d;
+        //         mn_x = Some(g_near);
+        //     }
+        // }
 
-        // self.last_successful.clone()
+        // let Some(mn_x) = mn_x else {
+        //     return self.last_successful.clone();
+        // };
 
-        let Some(mn_x) = mn_x else {
-            // println!("7");
-            return None;
-        };
+        // let p_mn_x = _map
+        //     .center(mn_x.c, mn_x.r)
+        //     .expect("mn_x should be in range");
 
-        // println!("HI3");
-        // println!("({gc}, {gr})");
-        Some(self.construct_path(_map, &parent, mn_x))
+        // if p_mn_x.distance(_goal) > _goal_tolerance_m {
+        //     return self.last_successful.clone();
+        // }
+
+        // let (path, dist) = self.construct_path(_map, &parent, mn_x);
+        // if dist < self.last_dist {
+        //     self.last_dist = dist;
+        //     self.last_successful = Some(path.clone());
+        //     Some(path)
+        // } else {
+        //     self.last_successful.clone()
+        // }
     }
 }
