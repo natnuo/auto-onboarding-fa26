@@ -66,6 +66,11 @@ impl Perception {
     pub fn update(&mut self, _observation: &Observation) -> Option<&Grid> {
         // todo: figure out resetting between updates and stuff bc the adding is weird, maybe can pass multiple into other functions
         // let mut pq: BinaryHeap<InflationState> = BinaryHeap::new();
+        for c in 0..self.map.width {
+            for r in 0..self.map.height {
+                self.map.set_weight(c, r, 0);
+            }
+        }
 
         for point in &_observation.scan.points {
             let dp_r = _observation.scan.sensor_in_vehicle.transform(point.clone()); // robot-centric displacement of point

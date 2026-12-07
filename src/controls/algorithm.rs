@@ -128,7 +128,7 @@ impl Controller {
         let l2 = x * x + y * y;
         let curvature = 2.0 * y / l2;
         let steering_rad = ((self.vehicle.wheelbase_m * curvature).atan() + rand::random_range(-1e-6..1e-6)).clamp(-self.vehicle.max_steering_rad, self.vehicle.max_steering_rad);
-        println!("{}", steering_rad.to_degrees());
+        // println!("{}", steering_rad.to_degrees());
         // if steering_rad.abs() < (1.0 as f64).to_radians() {
         //     steering_rad = 0.0;
         // }
