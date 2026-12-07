@@ -38,7 +38,7 @@ pub fn run(mut ctx: Context) -> Result<()> {
     )?;
 
     // let mut map_fresh = Freshness::default();
-    let mut planner = Planner::default();
+    let mut planner = Planner::new();
 
     while ctx.poll()? {
         while let Some(map) = transport::receive::<pb::MapUpdate>(&maps, Duration::ZERO)? {
