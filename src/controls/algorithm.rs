@@ -1,16 +1,22 @@
-use std::f64::consts::PI;
-
 use crate::shared::types::{DriveCommand, Point2, VehicleSpec, VehicleState};
+
+static I_MAX: f64 = 0.3;
+
+static KP: f64 = 0.1;
+static KI: f64 = 0.02;
+static KD: f64 = 0.02;
 
 pub struct Controller {
     pub vehicle: VehicleSpec,
     pub index: usize,
+    prev_error: f64,
+    integral: f64,
 }
 
 impl Controller {
     /// `vehicle` has the wheelbase and the speed and steering limits.
     pub fn new(vehicle: VehicleSpec) -> Self {
-        Self { vehicle, index: 0 }
+        Self { vehicle, index: 0, prev_error: 0.0, integral: 0.0 }
     }
 
     /// Attempts to find an intersection between the circle of radius `r` centered at `c` and the line between `u` and `v`.
@@ -83,6 +89,17 @@ impl Controller {
         }
     }
 
+    fn pid(&mut self, error: f64, dt_s: f64) -> f64 {
+        if dt_s.is_finite() && dt_s > 0.0 {
+            self.integral = (self.integral + error * dt_s).clamp(-I_MAX, I_MAX);
+            let derivative = (error - self.prev_error) / dt_s;
+            self.prev_error = error;
+            KP * error + KD * derivative + KI * self.integral
+        } else {
+            KP * error
+        }
+    }
+
     /// Speed and steering to follow `path`. Positive steering is a left turn.
     /// The numbers you return already have to sit inside the car's speed and steering caps.
     /// The node publishes them unchanged. `dt_s` is the time since the last call, in seconds.
@@ -127,7 +144,10 @@ impl Controller {
         let Point2 { x, y } = _state.pose.inverse_transform(goal_pt);
         let l2 = x * x + y * y;
         let curvature = 2.0 * y / l2;
-        let steering_rad = ((self.vehicle.wheelbase_m * curvature).atan() + rand::random_range(-1e-6..1e-6)).clamp(-self.vehicle.max_steering_rad, self.vehicle.max_steering_rad);
+        let ff = (self.vehicle.wheelbase_m * curvature).atan();
+        let error_rad = y.atan2(x);
+        let steering_rad = ff + self.pid(error_rad, _dt_s);
+
         // println!("{}", steering_rad.to_degrees());
         // if steering_rad.abs() < (1.0 as f64).to_radians() {
         //     steering_rad = 0.0;
@@ -142,9 +162,9 @@ impl Controller {
         // }
 
         DriveCommand {
-            speed_mps: self.vehicle.max_speed_mps * (1.0 - (0.7 * steering_rad.abs().powi(3)) / (self.vehicle.max_steering_rad.powi(3))),
-            // speed_mps: 0.5,
-            steering_rad: steering_rad,
+            // speed_mps: self.vehicle.max_speed_mps * (1.0 - (0.7 * steering_rad.abs().powi(3)) / (self.vehicle.max_steering_rad.powi(3))),
+            speed_mps: self.vehicle.max_speed_mps,
+            steering_rad: steering_rad.clamp(-self.vehicle.max_steering_rad, self.vehicle.max_steering_rad),
             // steering_rad: local_ang.clamp(-self.vehicle.max_steering_rad, self.vehicle.max_steering_rad),
         }
     }
