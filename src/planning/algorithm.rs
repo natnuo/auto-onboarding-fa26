@@ -17,12 +17,12 @@ const PLAN_BUDGET_MS: u64 = 20;
 struct Step {
     c: usize,
     r: usize,
-    d: usize,
+    d: f64,
 }
 
 impl Ord for Step {
     fn cmp(&self, other: &Self) -> Ordering {
-        other.d.cmp(&self.d)
+        other.d.total_cmp(&self.d)
     }
 }
 
@@ -38,7 +38,7 @@ impl Eq for Step {}
 pub struct Planner {
     last_successful: Option<Path>,
     last_dist: f64,
-    costs: Vec<usize>,
+    costs: Vec<f64>,
     parent: HashMap<Vertex, Vertex>,
     tree_nodes: HashSet<Vertex>,
 }
@@ -83,7 +83,7 @@ struct Vertex {
     r: usize,
 }
 
-static NO_PATH: usize = usize::MAX;
+static NO_PATH: f64 = f64::MAX;
 
 impl Planner {
 
@@ -97,12 +97,24 @@ impl Planner {
         }
     }
 
-    fn d(&self, c1: usize, r1: usize, c2: usize, r2: usize) -> usize {
-        octile_dist(c1, r1, c2, r2)
-    }
+    // fn d(&self, c1: usize, r1: usize, c2: usize, r2: usize) -> usize {
+    //     octile_dist(c1, r1, c2, r2)
+    // }
 
-    fn d_vertex(&self, v1: Vertex, v2: Vertex) -> usize {
-        self.d(v1.c, v1.r, v2.c, v2.r)
+    fn d_vertex(&self, v1: Vertex, v2: Vertex, map: &Grid, state: &VehicleState) -> f64 {
+        let Some(p1) = map.center(v1.c, v1.r) else { return 0.0; };
+        let Some(p2) = map.center(v2.c, v2.r) else { return 0.0; };
+        let d = p2.distance(p1);
+        let Some(pos) = map.cell(state.pose.position) else { return d; };
+        // if v1.c == pos.0 && v1.r == pos.1 {
+        //     let alpha = 0.5;
+        //     let ang_d = (p2.y - p1.y).atan2(p2.x - p1.x);
+        //     let ang_diff = ang_d - state.pose.yaw_rad;
+        //     d * (1.0 - alpha * ang_diff.cos())
+        // } else {
+        //     d
+        // }
+        d
     }
 
     fn construct_path(&self, _map: &Grid, parent: &HashMap<Vertex, Vertex>, end: Vertex) -> (Path, f64) {
@@ -147,7 +159,8 @@ impl Planner {
         &self,
         _map: &Grid,
         vertex: &Vertex,
-        costs: &Vec<usize>,
+        costs: &Vec<f64>,
+        state: &VehicleState
     ) -> Option<Vertex> {
         let mut pq: BinaryHeap<Step> = BinaryHeap::new();
         let mut vis: HashSet<Vertex> = HashSet::new();
@@ -155,7 +168,7 @@ impl Planner {
         pq.push(Step {
             c: vertex.c,
             r: vertex.r,
-            d: 0,
+            d: 0.0,
         });
 
         while !pq.is_empty() {
@@ -175,7 +188,7 @@ impl Planner {
                 pq.push(Step {
                     c: c_,
                     r: r_,
-                    d: d + self.d(c, r, c_, r_),
+                    d: d + self.d_vertex(vert, Vertex { c: c_, r: r_ }, _map, state),
                 });
             }
         }
@@ -185,14 +198,16 @@ impl Planner {
 
     fn nearest_vertex_search(
         &self,
+        map: &Grid,
         vertex: &Vertex,
         tree_nodes: &HashSet<Vertex>,
+        state: &VehicleState,
     ) -> Option<Vertex> {
-        let mut mn_dist = usize::MAX;
+        let mut mn_dist = f64::MAX;
         let mut mn_vert = None;
 
         for vert in tree_nodes {
-            let d = self.d_vertex(*vertex, *vert);
+            let d = self.d_vertex(*vertex, *vert, map, state);
 
             if d < mn_dist {
                 mn_dist = d;
@@ -207,16 +222,17 @@ impl Planner {
         &self,
         _map: &Grid,
         vertex: &Vertex,
-        costs: &Vec<usize>,
+        costs: &Vec<f64>,
         tree_nodes: &HashSet<Vertex>,
+        state: &VehicleState
     ) -> Option<Vertex> {
         // println!("NEAREST");
         let djkstras_cells = _map.width * _map.height / tree_nodes.len();
         let vertex_search_cells = tree_nodes.len();
         if djkstras_cells < vertex_search_cells {
-            self.nearest_dijkstras(_map, vertex, costs)
+            self.nearest_dijkstras(_map, vertex, costs, state)
         } else {
-            self.nearest_vertex_search(vertex, tree_nodes)
+            self.nearest_vertex_search(_map, vertex, tree_nodes, state)
         }
     }
 
@@ -254,7 +270,7 @@ impl Planner {
         &self,
         _map: &Grid,
         origin: Vertex,
-        costs: &Vec<usize>,
+        costs: &Vec<f64>,
         radius: f64,
     ) -> Option<Vec<Vertex>> {
         let mut res = vec![];
@@ -325,7 +341,7 @@ impl Planner {
         &self,
         _map: &Grid,
         origin: Vertex,
-        costs: &Vec<usize>,
+        costs: &Vec<f64>,
         tree_nodes: &HashSet<Vertex>,
         radius: f64,
     ) -> Option<Vec<Vertex>> {
@@ -391,11 +407,12 @@ impl Planner {
         new_node: Vertex,  // x_new
         p_new_node: Point2,
         new_parent: &Vertex,  // mn_x
-        _clearance_m: f64
+        _clearance_m: f64,
+        state: &VehicleState
     ) {
         for x_near in nearby {
             if *new_parent == *x_near { continue; }
-            let att_c = self.d_vertex(new_node, *x_near)
+            let att_c = self.d_vertex(new_node, *x_near, _map, state)
                 + self.costs[self.get_rep_index(_map, new_node)];
             let x_near_ix = self.get_rep_index(_map, *x_near);
             if att_c >= self.costs[x_near_ix] {
@@ -445,7 +462,7 @@ impl Planner {
 
         let start_ix = self.get_rep_index(_map, start);
 
-        let steer_radius = 20.0 * _map.resolution_m;
+        let steer_radius = 30.0 * _map.resolution_m;
 
         let mut remade_costs = false;
         if self.costs.len() != _map.width * _map.height {
@@ -455,7 +472,7 @@ impl Planner {
             remade_costs = true;
         }
         
-        self.costs[start_ix] = 0;
+        self.costs[start_ix] = 0.0;
         self.tree_nodes.insert(start);
 
         if !remade_costs {
@@ -463,7 +480,7 @@ impl Planner {
                 if let Some(last_start) = _map.cell(last_start) {
                     let last_start = Vertex { c: last_start.0, r: last_start.1 };
                     if last_start != start {
-                        let dist_to_last_start = self.d_vertex(start, last_start);
+                        let dist_to_last_start = self.d_vertex(start, last_start, _map, _state);
                         for ix in 0..self.costs.len() {
                             if self.costs[ix] != NO_PATH {
                                 self.costs[ix] += dist_to_last_start;
@@ -472,7 +489,7 @@ impl Planner {
                         self.parent.insert(last_start, start);
                         self.parent.remove(&start);
                         if let Some(near_start) = self.near(_map, start, &self.costs, &self.tree_nodes, steer_radius) {
-                            self.insert_tree_node(_map, &near_start, start, _state.pose.position, &last_start, _clearance_m);
+                            self.insert_tree_node(_map, &near_start, start, _state.pose.position, &last_start, _clearance_m, _state);
                         } else {
                             println!("BAD BAD BAD BAD BAD BAD BAD");
                         }
@@ -508,7 +525,7 @@ impl Planner {
             } else {
                 x_rand = self.sample_free(_map, _clearance_m, g_vert);
             }
-            let Some(x_nearest) = self.nearest(_map, &x_rand, &self.costs, &self.tree_nodes) else {
+            let Some(x_nearest) = self.nearest(_map, &x_rand, &self.costs, &self.tree_nodes, _state) else {
                 // println!("5");
                 return self.last_successful.clone();
             };
@@ -535,11 +552,11 @@ impl Planner {
                 }
 
                 let mut mn_x = None;
-                let mut mn_c = usize::MAX;
+                let mut mn_c = f64::MAX;
 
                 for x_near in &nearby {
                     let att_c =
-                        self.d_vertex(*x_near, x_new) + self.costs[self.get_rep_index(_map, *x_near)];
+                        self.d_vertex(*x_near, x_new, _map, _state) + self.costs[self.get_rep_index(_map, *x_near)];
                     if att_c >= mn_c {
                         continue;
                     }
@@ -576,7 +593,8 @@ impl Planner {
                     x_new,
                     px_new,
                     mn_x,
-                    _clearance_m
+                    _clearance_m,
+                    _state
                 )
             }
         }
@@ -587,7 +605,7 @@ impl Planner {
             return self.last_successful.clone();
         }
 
-        let mut mn_x: Option<Vertex> = self.nearest(_map, &g_vert, &self.costs, &self.tree_nodes);
+        let mut mn_x: Option<Vertex> = self.nearest(_map, &g_vert, &self.costs, &self.tree_nodes, _state);
         let mut mn_d = f64::MAX;
 
         for g_near in self

@@ -75,7 +75,7 @@ impl Controller {
         };
 
         if sol1.is_none() && sol2.is_none() {
-            None
+            Some(v_)
         } else if sol1.is_some() && sol2.is_none() {
             Some(sol1.expect("sol1 should exist"))
         } else if sol2.is_some() && sol1.is_none() {
